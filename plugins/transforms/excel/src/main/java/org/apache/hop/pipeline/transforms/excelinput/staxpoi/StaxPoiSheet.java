@@ -59,6 +59,14 @@ public class StaxPoiSheet implements IKSheet {
   // hold the pointer to the current row so that access to the next row in the stream is quick and
   // easy
   private int currentRow;
+  // true when the stream is positioned right after the start tag of row {@link #currentRow}, but
+  // that row has not been parsed yet. This happens when a requested row is missing from the sheet
+  // XML (xlsx does not store empty rows): we found a later row, so the requested row is empty and
+  // the later row must be kept for a following call instead of being returned now.
+  private boolean pendingRow;
+  // last stored row number seen before the pending row: rows strictly between this one and the
+  // pending row are missing (empty); rows at or before it need a rescan from the start
+  private int pendingFromRow;
   private List<String> headerRow;
   private int numRows;
   private int numCols;
@@ -173,33 +181,64 @@ public class StaxPoiSheet implements IKSheet {
       // IKSheet requires out of bounds here
       throw new ArrayIndexOutOfBoundsException(rownr);
     }
-    if (rownr + 1 < firstRow) {
+    int targetRow = rownr + 1;
+    if (targetRow < firstRow) {
       // before first non-empty row
       return new IKCell[0];
     }
-    if (rownr > 0 && currentRow == rownr + 1) {
-      if (currentRowCells != null) {
-        return currentRowCells;
-      }
-      // The case when the table contains the empty row(s) before the header
-      // but at the same time user wants to read starting from 0 row
-      return new IKCell[0];
-    }
     try {
-      if (currentRow >= rownr + 1) {
+      int lastSeenRow = currentRow;
+      if (pendingRow) {
+        if (currentRow == targetRow) {
+          // the row we stopped in front of is the requested one: parse it now
+          pendingRow = false;
+          currentRowCells = parseRow();
+          return currentRowCells;
+        }
+        if (targetRow > pendingFromRow && targetRow < currentRow) {
+          // the requested row is not stored in the sheet: it is empty
+          return new IKCell[0];
+        }
+        pendingRow = false;
+        if (targetRow <= pendingFromRow) {
+          // random access backwards
+          resetSheetReader();
+          lastSeenRow = 0;
+        }
+        // otherwise the requested row lies beyond the pending one: skip it and scan forward
+      } else if (rownr > 0 && currentRow == targetRow) {
+        if (currentRowCells != null) {
+          return currentRowCells;
+        }
+        // The case when the table contains the empty row(s) before the header
+        // but at the same time user wants to read starting from 0 row
+        return new IKCell[0];
+      } else if (currentRow >= targetRow) {
         // allow random access per api despite performance hit
         resetSheetReader();
+        lastSeenRow = 0;
       }
       while (sheetReader.hasNext()) {
         int event = sheetReader.next();
         if (event == XMLStreamConstants.START_ELEMENT && sheetReader.getLocalName().equals("row")) {
           String rowIndicator = sheetReader.getAttributeValue(null, "r");
           currentRow = Integer.parseInt(rowIndicator);
-          if (currentRow < rownr + 1) {
+          if (currentRow < targetRow) {
+            lastSeenRow = currentRow;
             continue;
           }
-          currentRowCells = parseRow();
-          return currentRowCells;
+          if (currentRow == targetRow) {
+            currentRowCells = parseRow();
+            return currentRowCells;
+          }
+          // The requested row is missing from the sheet XML, which means it is empty.
+          // Previously the cells of this later row were returned here, so every missing row
+          // came back as a copy of the next stored row (and forced a reset + rescan on the next
+          // call). Keep the later row for the call that actually asks for it.
+          pendingRow = true;
+          pendingFromRow = lastSeenRow;
+          currentRowCells = null;
+          return new IKCell[0];
         }
       }
     } catch (Exception e) {
@@ -380,6 +419,7 @@ public class StaxPoiSheet implements IKSheet {
   private void resetSheetReader() throws IOException, XMLStreamException, InvalidFormatException {
     sheetReader.close();
     sheetStream.close();
+    pendingRow = false;
     sheetStream = xssfReader.getSheet(sheetId);
     XMLInputFactory factory = StaxUtil.safeXMLInputFactory();
 

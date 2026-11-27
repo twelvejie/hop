@@ -91,9 +91,7 @@ public class StaxPoiWorkbook implements IKWorkbook {
     this();
     try {
       if (StringUtils.isEmpty(password)) {
-        try (InputStream inputStream = HopVfs.getInputStream(filename, variables)) {
-          opcpkg = OPCPackage.open(inputStream);
-        }
+        opcpkg = openPlain(filename, variables);
       } else {
         opcpkg = openEncrypted(filename, password, variables);
       }
@@ -123,6 +121,24 @@ public class StaxPoiWorkbook implements IKWorkbook {
       throw e;
     } catch (Exception e) {
       throw new HopException(e);
+    }
+  }
+
+  /**
+   * Open an unencrypted workbook. {@link OPCPackage#open(InputStream)} reads and inflates every
+   * part of the zip into memory before anything can be read, so a workbook that carries a few huge
+   * sheets costs seconds even when only a tiny sheet is needed. A local file is opened through
+   * {@link OPCPackage#open(File, PackageAccess)} instead, which reads the zip directory and only
+   * inflates the parts that are actually requested. Other VFS locations still use the stream.
+   */
+  private OPCPackage openPlain(String filename, IVariables variables) throws Exception {
+    FileObject fileObject = HopVfs.getFileObject(filename, variables);
+    if (fileObject instanceof LocalFile) {
+      File excelFile = new File(HopVfs.getFilename(fileObject));
+      return OPCPackage.open(excelFile, PackageAccess.READ);
+    }
+    try (InputStream inputStream = HopVfs.getInputStream(filename, variables)) {
+      return OPCPackage.open(inputStream);
     }
   }
 

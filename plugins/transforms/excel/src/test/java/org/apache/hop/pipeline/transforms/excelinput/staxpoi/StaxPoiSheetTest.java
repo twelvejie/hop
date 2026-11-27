@@ -20,6 +20,7 @@ package org.apache.hop.pipeline.transforms.excelinput.staxpoi;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
@@ -86,6 +87,21 @@ class StaxPoiSheetTest {
 
   private static final String SHEET_EMPTY =
       String.format(BP_SHEET, "<dimension ref=\"A1\"/><sheetData/>");
+
+  // xlsx does not store empty rows: rows 3, 4 and 6 are missing from the sheet XML, row 7 is
+  // stored but has no value. Mirrors a real report where reading the missing rows used to return
+  // copies of the next stored row.
+  private static final String SHEET_MISSING_ROWS =
+      String.format(
+          BP_SHEET,
+          "<dimension ref=\"A1:B8\"/>"
+              + "<sheetData>"
+              + "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c></row>"
+              + "<row r=\"2\"><c r=\"A2\" t=\"s\"><v>2</v></c><c r=\"B2\"><v>10</v></c></row>"
+              + "<row r=\"5\"><c r=\"A5\" t=\"s\"><v>3</v></c><c r=\"B5\"><v>20</v></c></row>"
+              + "<row r=\"7\"><c r=\"A7\" s=\"0\"/></row>"
+              + "<row r=\"8\"><c r=\"A8\" t=\"s\"><v>4</v></c><c r=\"B8\"><v>30</v></c></row>"
+              + "</sheetData>");
 
   private static final String SHEET_INLINE_STRINGS =
       String.format(
@@ -273,6 +289,77 @@ class StaxPoiSheetTest {
     } catch (ArrayIndexOutOfBoundsException e) {
       // OK!
     }
+  }
+
+  @Test
+  void testMissingRowsAreEmptyNotCopiesOfNextRow() throws Exception {
+    IKSheet sheet = getMissingRowsSheet();
+    assertEquals(8, sheet.getRows());
+
+    // rownr is 0-based, xlsx rows are 1-based
+    assertEquals("Account", sheet.getRow(0)[0].getValue());
+    assertEquals("A", sheet.getRow(1)[0].getValue());
+    assertEquals(10.0, sheet.getRow(1)[1].getValue());
+
+    // rows 3 and 4 are not stored: they must be empty, not a copy of row 5
+    assertEquals(0, sheet.getRow(2).length, "missing row 3 must be empty");
+    assertEquals(0, sheet.getRow(3).length, "missing row 4 must be empty");
+
+    // row 5 is still read, exactly once
+    IKCell[] row5 = sheet.getRow(4);
+    assertEquals("B", row5[0].getValue());
+    assertEquals(20.0, row5[1].getValue());
+
+    // row 6 is missing, row 7 is stored without values
+    assertEquals(0, sheet.getRow(5).length, "missing row 6 must be empty");
+    IKCell[] row7 = sheet.getRow(6);
+    assertTrue(
+        row7.length == 0 || java.util.Arrays.stream(row7).allMatch(c -> c == null),
+        "row 7 has no values");
+
+    IKCell[] row8 = sheet.getRow(7);
+    assertEquals("C", row8[0].getValue());
+    assertEquals(30.0, row8[1].getValue());
+  }
+
+  @Test
+  void testMissingRowsCountsMatchStoredDataRows() throws Exception {
+    IKSheet sheet = getMissingRowsSheet();
+    int dataRows = 0;
+    for (int r = 1; r < sheet.getRows(); r++) {
+      IKCell[] row = sheet.getRow(r);
+      if (row.length > 0 && row[0] != null) {
+        dataRows++;
+      }
+    }
+    // only rows 2, 5 and 8 carry data
+    assertEquals(3, dataRows);
+  }
+
+  @Test
+  void testMissingRowThenRandomAccessBackwards() throws Exception {
+    IKSheet sheet = getMissingRowsSheet();
+    // stop in front of row 5 while asking for missing row 3...
+    assertEquals(0, sheet.getRow(2).length);
+    // ...then go back to row 2 (forces a reset) and forward again
+    assertEquals("A", sheet.getRow(1)[0].getValue());
+    assertEquals(0, sheet.getRow(3).length);
+    assertEquals("B", sheet.getRow(4)[0].getValue());
+    // and jump past the pending row directly
+    IKSheet sheet2 = getMissingRowsSheet();
+    assertEquals(0, sheet2.getRow(2).length);
+    assertEquals("C", sheet2.getRow(7)[0].getValue());
+  }
+
+  private StaxPoiSheet getMissingRowsSheet() throws Exception {
+    String sheetId = "sheet1";
+    XSSFReader reader =
+        mockXSSFReader(
+            sheetId,
+            SHEET_MISSING_ROWS,
+            mockSharedStringsTable("Account", "Value", "A", "B", "C"),
+            mockStylesTable(Collections.emptyMap(), Collections.<Integer, String>emptyMap()));
+    return new StaxPoiSheet(reader, "Sheet 1", sheetId);
   }
 
   private StaxPoiSheet getSampleSheet() throws Exception {
