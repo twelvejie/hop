@@ -33,6 +33,7 @@
         <module>documentation</module>
         <module>execution-database</module>
         <module>git</module>
+        <module>gui-remote</module>
         <module>import</module>
         <module>lint</module>
         <module>mail</module>
